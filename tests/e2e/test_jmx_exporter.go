@@ -92,10 +92,10 @@ func checkMetricExistsForBrokers(kubectlOptions k8s.KubectlOptions, kafkaBrokerL
 }
 
 func metricExistsInPod(pod coreV1.Pod, kubectlOptions k8s.KubectlOptions, metricPrefix string) (bool, error) {
-	command := fmt.Sprintf("exec %s --container kafka -- sh -c 'curl -s http://localhost:%s/metrics | grep \"^%s\"'", pod.Name, jmxExporterPort, metricPrefix)
+	command := fmt.Sprintf("exec %s --container kafka -- sh -c 'curl -s http://localhost:%s/metrics | grep ^%s'", pod.Name, jmxExporterPort, metricPrefix)
 	output, err := k8s.RunKubectlAndGetOutputE(GinkgoT(),
 		&kubectlOptions,
-		strings.Split(command, " ")...)
+		command)
 
 	return strings.Contains(output, metricPrefix), err
 }
@@ -108,7 +108,7 @@ func isKRaftEnabledForKafkaCluster(kubectlOptions k8s.KubectlOptions, kafkaClust
 	kraftModeValue, err := k8s.RunKubectlAndGetOutputE(
 		GinkgoT(),
 		&kubectlOptions,
-		strings.Split(command, " ")...)
+		command)
 
 	if err != nil {
 		return false, fmt.Errorf("failed to get KafkaCluster '%s': %w", kafkaClusterName, err)
