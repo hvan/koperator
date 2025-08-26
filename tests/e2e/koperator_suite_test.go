@@ -64,6 +64,7 @@ var _ = When("Testing e2e test altogether", Ordered, func() {
 	testUninstallKafkaCluster()
 	testInstallKafkaCluster("../../config/samples/simplekafkacluster_ssl.yaml")
 	testProduceConsumeInternalSSL(defaultTLSSecretName)
+	testJmxExporter()
 	testUninstallKafkaCluster()
 	testUninstallZookeeperCluster()
 	testInstallKafkaCluster("../../config/samples/kraft/simplekafkacluster_kraft.yaml")

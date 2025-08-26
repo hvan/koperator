@@ -15,11 +15,9 @@
 package e2e
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
-	"github.com/banzaicloud/koperator/api/v1beta1"
 	coreV1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -36,9 +34,9 @@ func testJmxExporter() bool { //nolint:unparam // Note: respecting Ginkgo testin
 		It("Acquiring K8s config and context", func() {
 			kubectlOptions, err = kubectlOptionsForCurrentContext()
 			Expect(err).NotTo(HaveOccurred())
+			kubectlOptions.Namespace = koperatorLocalHelmDescriptor.Namespace
 		})
 
-		kubectlOptions.Namespace = koperatorLocalHelmDescriptor.Namespace
 		It("Checking JMX Exporter metrics", func() {
 			requireJmxMetrics(kubectlOptions)
 		})
@@ -47,9 +45,7 @@ func testJmxExporter() bool { //nolint:unparam // Note: respecting Ginkgo testin
 }
 
 func requireJmxMetrics(kubectlOptions k8s.KubectlOptions) {
-
-
-	kRaftEnabled, err := isKRaftEnabled(kubectlOptions, kafkaClusterName)
+	kRaftEnabled, err := isKRaftEnabledForKafkaCluster(kubectlOptions, kafkaClusterName)
 	Expect(err).NotTo(HaveOccurred(), "Failed to determine if KRaft mode is enabled")
 
 	// should always have kafka_server_ metrics available for zk/kraft based clusters
@@ -100,23 +96,23 @@ func podExecJMXExporterMetrics(pod coreV1.Pod, kubectlOptions k8s.KubectlOptions
 		fmt.Sprintf("http://localhost:%s/metrics", jmxExporterPort))
 }
 
-func isKRaftEnabled(kubectlOptions k8s.KubectlOptions, kafkaClusterName string) (bool, error) {
-	jsonOutput, err := k8s.RunKubectlAndGetOutputE(GinkgoT(),
+func isKRaftEnabledForKafkaCluster(kubectlOptions k8s.KubectlOptions, kafkaClusterName string) (bool, error) {
+	if kubectlOptions.Namespace == "" {
+		return false, fmt.Errorf("namespace is not set in kubectl options")
+	}
+
+	kraftModeValue, err := k8s.RunKubectlAndGetOutputE(
+		GinkgoT(),
 		&kubectlOptions,
 		"get",
 		kafkaKind,
 		kafkaClusterName,
 		"-o",
-		"json")
+		"jsonpath={.spec.KRaftMode}")
 
 	if err != nil {
 		return false, fmt.Errorf("failed to get KafkaCluster '%s': %w", kafkaClusterName, err)
 	}
 
-	var kafkaCluster v1beta1.KafkaCluster
-	if err := json.Unmarshal([]byte(jsonOutput), &kafkaCluster); err != nil {
-		return false, fmt.Errorf("failed to unmarshal JSON output into KafkaCluster object: %w", err)
-	}
-
-	return kafkaCluster.Spec.KRaftMode, nil
+	return strings.ToLower(kraftModeValue) == "true", nil
 }
