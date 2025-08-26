@@ -95,7 +95,7 @@ func metricExistsInPod(pod coreV1.Pod, kubectlOptions k8s.KubectlOptions, metric
 	command := fmt.Sprintf("exec %s --container kafka -- curl -s http://localhost:%s/metrics | grep '^%s'", pod.Name, jmxExporterPort, metricPrefix)
 	output, err := k8s.RunKubectlAndGetOutputE(GinkgoT(),
 		&kubectlOptions,
-		strings.Split(command, "")...)
+		strings.Split(command, " ")...)
 
 	return strings.Contains(output, metricPrefix), err
 }
