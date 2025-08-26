@@ -101,6 +101,9 @@ func metricExistsInPod(pod coreV1.Pod, kubectlOptions k8s.KubectlOptions, metric
 }
 
 func isKRaftEnabledForKafkaCluster(kubectlOptions k8s.KubectlOptions, kafkaClusterName string) (bool, error) {
+	if kubectlOptions.Namespace == "" {
+		return false, fmt.Errorf("kubectlOptions.Namespace must be set")
+	}
 	command := fmt.Sprintf("get %s %s -o jsonpath={.spec.KRaftMode}", kafkaKind, kafkaClusterName)
 	kraftModeValue, err := k8s.RunKubectlAndGetOutputE(
 		GinkgoT(),
