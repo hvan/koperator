@@ -48,19 +48,27 @@ func requireJmxMetrics(kubectlOptions k8s.KubectlOptions) {
 	kRaftEnabled, err := isKRaftEnabledForKafkaCluster(kubectlOptions, kafkaClusterName)
 	Expect(err).NotTo(HaveOccurred(), "Failed to determine if KRaft mode is enabled")
 
-	// should always have kafka_server_ metrics available for zk/kraft based clusters
-	checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorAll, "kafka_server_", true)
-
-	// should only have kafka_server_raft_metrics_current_state_ available for kraft based cluster
-	checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorBrokers, "kafka_server_raft_metrics_current_state_", kRaftEnabled)
+	It("All brokers should have kafka_server_ metrics available", func() {
+		checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorAll, "kafka_server_", true)
+	})
 
 	if kRaftEnabled {
-		// only check controller pods if KRaft is enabled
-		checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorControllers, "kafka_server_raft_metrics_current_state_", true)
+		When("KRaft mode is enabled", func() {
+			It("Brokers/Controllers should have kafka_server_raft_metrics_current_state_ metric available", func() {
+				checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorBrokers, "kafka_server_raft_metrics_current_state_", true)
+				checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorControllers, "kafka_server_raft_metrics_current_state_", true)
+			})
+		})
+	} else {		
+		When("ZK mode", func() {
+			It("Brokers should not have kafka_server_raft_metrics_current_state_ metric available", func() {
+				checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorBrokers, "kafka_server_raft_metrics_current_state_", false)
+			})
+		})
 	}
 }
 
-func checkMetricExistsForBrokers(kubectlOptions k8s.KubectlOptions, kafkaBrokerLabelSelector string, metricPrefix string, expectMetricExists bool) {
+func checkMetricExistsForBrokers(kubectlOptions k8s.KubectlOptions, kafkaBrokerLabelSelector string, metricPrefix string, expectedMetricExists bool) {
 	listOptions := metav1.ListOptions{
 		LabelSelector: kafkaBrokerLabelSelector,
 	}
@@ -74,41 +82,28 @@ func checkMetricExistsForBrokers(kubectlOptions k8s.KubectlOptions, kafkaBrokerL
 	)
 
 	for _, pod := range pods {
-		output, err := podExecJMXExporterMetrics(pod, kubectlOptions)
+		actualMetricExists, err := metricExistsInPod(pod, kubectlOptions, metricPrefix)
 		Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("Failed to execute command inside pod %s", pod.Name))
 
-		if expectMetricExists {
-			Expect(strings.Contains(output, metricPrefix)).To(BeTrue())
-		} else {
-			Expect(strings.Contains(output, metricPrefix)).To(BeFalse())
-		}
+		Expect(actualMetricExists).To(Equal(expectedMetricExists))
 	}
 }
 
-func podExecJMXExporterMetrics(pod coreV1.Pod, kubectlOptions k8s.KubectlOptions) (string, error) {
-	return k8s.RunKubectlAndGetOutputE(GinkgoT(),
+func metricExistsInPod(pod coreV1.Pod, kubectlOptions k8s.KubectlOptions, metricPrefix string) (bool, error) {
+	command := fmt.Sprintf("exec %s --container kafka -- curl -s http://localhost:%s/metrics | grep '^%s'", pod.Name, jmxExporterPort, metricPrefix)
+	output, err := k8s.RunKubectlAndGetOutputE(GinkgoT(),
 		&kubectlOptions,
-		"exec",
-		pod.Name,
-		"--container", "kafka",
-		"--",
-		"curl",
-		fmt.Sprintf("http://localhost:%s/metrics", jmxExporterPort))
+		strings.Split(command, "")...)
+
+	return strings.Contains(output, metricPrefix), err
 }
 
 func isKRaftEnabledForKafkaCluster(kubectlOptions k8s.KubectlOptions, kafkaClusterName string) (bool, error) {
-	if kubectlOptions.Namespace == "" {
-		return false, fmt.Errorf("namespace is not set in kubectl options")
-	}
-
+	command := fmt.Sprintf("get %s %s -o jsonpath={.spec.KRaftMode}", kafkaKind, kafkaClusterName)
 	kraftModeValue, err := k8s.RunKubectlAndGetOutputE(
 		GinkgoT(),
 		&kubectlOptions,
-		"get",
-		kafkaKind,
-		kafkaClusterName,
-		"-o",
-		"jsonpath={.spec.KRaftMode}")
+		strings.Split(command, " ")...)
 
 	if err != nil {
 		return false, fmt.Errorf("failed to get KafkaCluster '%s': %w", kafkaClusterName, err)
