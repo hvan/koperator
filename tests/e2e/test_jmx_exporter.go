@@ -37,16 +37,20 @@ func testJmxExporter() bool { //nolint:unparam // Note: respecting Ginkgo testin
 			kubectlOptions.Namespace = koperatorLocalHelmDescriptor.Namespace
 		})
 
-		It("Checking JMX Exporter metrics", func() {
+		When("Checking JMX Exporter metrics", func() {
 			requireJmxMetrics(kubectlOptions)
 		})
-
 	})
 }
 
 func requireJmxMetrics(kubectlOptions k8s.KubectlOptions) {
-	kRaftEnabled, err := isKRaftEnabledForKafkaCluster(kubectlOptions, kafkaClusterName)
-	Expect(err).NotTo(HaveOccurred(), "Failed to determine if KRaft mode is enabled")
+	var kRaftEnabled bool
+	var err error
+
+	It("Acquiring kRaftEnabled", func() {
+		kRaftEnabled, err = isKRaftEnabledForKafkaCluster(kubectlOptions, kafkaClusterName)
+		Expect(err).NotTo(HaveOccurred(), "Failed to determine if KRaft mode is enabled")
+	})
 
 	It("All brokers should have kafka_server_ metrics available", func() {
 		checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorAll, "kafka_server_", true)
@@ -59,7 +63,7 @@ func requireJmxMetrics(kubectlOptions k8s.KubectlOptions) {
 				checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorControllers, "kafka_server_raft_metrics_current_state_", true)
 			})
 		})
-	} else {		
+	} else {
 		When("ZK mode", func() {
 			It("Brokers should not have kafka_server_raft_metrics_current_state_ metric available", func() {
 				checkMetricExistsForBrokers(kubectlOptions, kafkaLabelSelectorBrokers, "kafka_server_raft_metrics_current_state_", false)

@@ -70,8 +70,8 @@ const (
 	kubectlNotFoundErrorMsg = "NotFound"
 
 	kafkaLabelSelectorBrokers     = "app=kafka,isControllerNode=false"
-	kafkaLabelSelectorControllers = "app=kafka,isControllerNode=true"
-	kafkaLabelSelectorAll 				= "app=kafka"
+	kafkaLabelSelectorControllers	= "app=kafka,isControllerNode=true"
+	kafkaLabelSelectorAll         = "app=kafka"
 	jmxExporterPort               = "9020"
 )
 
