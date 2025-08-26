@@ -37,9 +37,7 @@ func testJmxExporter() bool { //nolint:unparam // Note: respecting Ginkgo testin
 			kubectlOptions.Namespace = koperatorLocalHelmDescriptor.Namespace
 		})
 
-		When("Checking JMX Exporter metrics", func() {
-			requireJmxMetrics(kubectlOptions)
-		})
+		requireJmxMetrics(kubectlOptions)
 	})
 }
 
