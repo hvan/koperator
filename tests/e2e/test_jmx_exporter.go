@@ -34,9 +34,9 @@ func testJmxExporter() bool { //nolint:unparam // Note: respecting Ginkgo testin
 		It("Acquiring K8s config and context", func() {
 			kubectlOptions, err = kubectlOptionsForCurrentContext()
 			Expect(err).NotTo(HaveOccurred())
-			kubectlOptions.Namespace = koperatorLocalHelmDescriptor.Namespace
 		})
 
+		kubectlOptions.Namespace = koperatorLocalHelmDescriptor.Namespace
 		requireJmxMetrics(kubectlOptions)
 	})
 }
