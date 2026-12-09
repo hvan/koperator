@@ -40,6 +40,7 @@ import (
 	"github.com/banzaicloud/koperator/pkg/scale"
 )
 
+//nolint:gocyclo // Submission, refresh and conflict scenarios share one persistence interceptor.
 func TestCruiseControlResultPersistence(t *testing.T) {
 	const submittedID = "submitted-task"
 	stale := func(err error) bool {
@@ -180,6 +181,9 @@ func TestCruiseControlResultPersistence(t *testing.T) {
 						return c.List(ctx, list, opts...)
 					},
 					Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*v1beta1.KafkaCluster); ok {
+							return c.Get(ctx, k, obj, opts...)
+						}
 						reads++
 						require.Equal(t, key, k, "refresh the selected operation, not the reconcile request")
 						require.Positive(t, writes, "refresh only after a conflicting write")

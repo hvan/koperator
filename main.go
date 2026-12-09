@@ -189,10 +189,12 @@ func main() {
 	}
 
 	kafkaClusterReconciler := &controllers.KafkaClusterReconciler{
-		Client:              mgr.GetClient(),
-		DirectClient:        mgr.GetAPIReader(),
-		Namespaces:          namespaceList,
-		KafkaClientProvider: kafkaclient.NewDefaultProvider(),
+		Client:                 mgr.GetClient(),
+		DirectClient:           mgr.GetAPIReader(),
+		Namespaces:             namespaceList,
+		KafkaClientProvider:    kafkaclient.NewDefaultProvider(),
+		DiskReplacementEnabled: !webhookDisabled,
+		Recorder:               mgr.GetEventRecorder("disk-replacement"),
 	}
 
 	if err = controllers.SetupKafkaClusterWithManager(mgr, contourEnabled).Complete(kafkaClusterReconciler); err != nil {
@@ -201,8 +203,9 @@ func main() {
 	}
 
 	kafkaTopicReconciler := &controllers.KafkaTopicReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		DirectClient: mgr.GetAPIReader(),
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
 	}
 
 	if err = controllers.SetupKafkaTopicWithManager(mgr, maxKafkaTopicConcurrentReconciles).Complete(kafkaTopicReconciler); err != nil {

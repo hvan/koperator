@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"emperror.dev/errors"
 	"github.com/go-logr/logr"
@@ -41,6 +42,7 @@ import (
 	apiutil "github.com/banzaicloud/koperator/api/util"
 	banzaiv1alpha1 "github.com/banzaicloud/koperator/api/v1alpha1"
 	banzaiv1beta1 "github.com/banzaicloud/koperator/api/v1beta1"
+	"github.com/banzaicloud/koperator/pkg/k8sutil"
 	koperatorccconf "github.com/banzaicloud/koperator/pkg/resources/cruisecontrol"
 	"github.com/banzaicloud/koperator/pkg/scale"
 	"github.com/banzaicloud/koperator/pkg/util"
@@ -67,6 +69,8 @@ type CruiseControlTaskReconciler struct {
 
 //nolint:funlen,gocyclo
 func (r *CruiseControlTaskReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	unlock := k8sutil.LockCluster(request.Namespace, request.Name)
+	defer unlock()
 	log := logr.FromContextOrDiscard(ctx)
 
 	// Fetch the KafkaCluster instance
@@ -83,6 +87,10 @@ func (r *CruiseControlTaskReconciler) Reconcile(ctx context.Context, request ctr
 	}
 
 	log.Info("reconciling Cruise Control tasks")
+
+	if instance.Status.DiskReplacement.Active() {
+		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+	}
 
 	// Get all active tasks reported in status of Kafka Cluster CR
 	tasksAndStates := getActiveTasksFromCluster(instance)

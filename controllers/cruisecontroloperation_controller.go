@@ -43,6 +43,7 @@ import (
 	apiutil "github.com/banzaicloud/koperator/api/util"
 	banzaiv1alpha1 "github.com/banzaicloud/koperator/api/v1alpha1"
 	banzaiv1beta1 "github.com/banzaicloud/koperator/api/v1beta1"
+	"github.com/banzaicloud/koperator/pkg/k8sutil"
 	"github.com/banzaicloud/koperator/pkg/scale"
 	"github.com/banzaicloud/koperator/pkg/util"
 )
@@ -135,7 +136,9 @@ func (r *CruiseControlOperationReconciler) Reconcile(ctx context.Context, reques
 	}
 
 	kafkaCluster := &banzaiv1beta1.KafkaCluster{}
-	err = r.Get(ctx, kafkaClusterRef, kafkaCluster)
+	unlock := k8sutil.LockCluster(kafkaClusterRef.Namespace, kafkaClusterRef.Name)
+	defer unlock()
+	err = r.DirectClient.Get(ctx, kafkaClusterRef, kafkaCluster)
 	if err != nil {
 		if apiErrors.IsNotFound(err) {
 			if !currentCCOperation.DeletionTimestamp.IsZero() {
@@ -173,25 +176,16 @@ func (r *CruiseControlOperationReconciler) Reconcile(ctx context.Context, reques
 	}
 
 	// Filtering out CruiseControlOperation by kafka cluster ref and state
-	var ccOperationsKafkaClusterFiltered []*banzaiv1alpha1.CruiseControlOperation
-	for i := range ccOperationListClusterWide.Items {
-		operation := &ccOperationListClusterWide.Items[i]
-		ref, err := kafkaClusterReference(operation)
-		if err != nil {
-			// Note: not returning here to continue processing the operations,
-			// even if the user does not provide a KafkaClusterRef label on the CCOperation then the ref will be an empty object (not nil) and the filter will skip it.
-			log.Info(err.Error())
-		}
-		if ref.Name == kafkaClusterRef.Name && ref.Namespace == kafkaClusterRef.Namespace &&
-			operation.IsCurrentTaskOperationValid() && !operation.IsDone() {
-			ccOperationsKafkaClusterFiltered = append(ccOperationsKafkaClusterFiltered, operation)
-		}
-	}
+	ccOperationsKafkaClusterFiltered := clusterOperations(ccOperationListClusterWide.Items, kafkaClusterRef, log)
 
 	// Update currentTask states from Cruise Control
 	err = r.updateCurrentTasks(ctx, ccOperationsKafkaClusterFiltered)
 	if err != nil {
 		log.Error(err, "requeue event as updating state of currentTask(s) failed")
+		return requeueAfter(defaultRequeueIntervalInSeconds)
+	}
+
+	if kafkaCluster.Status.DiskReplacement.Active() {
 		return requeueAfter(defaultRequeueIntervalInSeconds)
 	}
 
@@ -698,6 +692,22 @@ func (r *CruiseControlOperationReconciler) updateCurrentTasks(ctx context.Contex
 		}
 	}
 	return nil
+}
+
+func clusterOperations(operations []banzaiv1alpha1.CruiseControlOperation, cluster client.ObjectKey, log logr.Logger) []*banzaiv1alpha1.CruiseControlOperation {
+	var filtered []*banzaiv1alpha1.CruiseControlOperation
+	for i := range operations {
+		operation := &operations[i]
+		ref, err := kafkaClusterReference(operation)
+		if err != nil {
+			log.Info(err.Error())
+			continue
+		}
+		if ref == cluster && operation.IsCurrentTaskOperationValid() && !operation.IsDone() {
+			filtered = append(filtered, operation)
+		}
+	}
+	return filtered
 }
 
 // getStatus returns the internal state of Cruise Control.

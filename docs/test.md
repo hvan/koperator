@@ -24,3 +24,19 @@ To run one scenario, set `E2E_SCENARIO`. For example, run `make test-e2e E2E_SCE
 | `kraft` | Internal messaging, metrics, broker scaling, and Kafka admin operations in a KRaft cluster |
 
 CI runs the unit tests once. It runs the integration and end-to-end suites on both Kubernetes versions in [`config/kubernetes-versions.env`](../config/kubernetes-versions.env). Local integration tests use the maximum version by default. Set `ENVTEST_K8S_VERSION` to test a different version.
+
+## CSI disk replacement (opt-in)
+
+On a **disposable cluster only**, configure a default dynamically provisioning
+CSI StorageClass with observable VolumeAttachments, and enable the operator's
+admission webhooks. `Delete` PVs need the CSI external-provisioner deletion
+finalizer. Local-path/non-CSI Kind storage is not sufficient.
+
+```sh
+E2E_DISK_REPLACEMENT_CSI=true E2E_SCENARIO=disk-removal make test-e2e IMG_E2E=<image-built-from-this-branch>
+```
+
+This adds a PVC-label replacement test before the existing disk-removal tests.
+It verifies completion, a distinct replacement CSI volume, unchanged sibling
+PVC UIDs, and consumption of a message produced before replacement. Run it
+separately for the supported driver's `Delete` and `Retain` StorageClasses.

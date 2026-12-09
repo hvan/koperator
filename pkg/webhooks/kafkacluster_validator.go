@@ -18,6 +18,7 @@ package webhooks
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -36,9 +37,13 @@ type KafkaClusterValidator struct {
 	Log logr.Logger
 }
 
-func (s KafkaClusterValidator) ValidateUpdate(ctx context.Context, _, kafkaClusterNew *banzaicloudv1beta1.KafkaCluster) (warnings admission.Warnings, err error) {
+func (s KafkaClusterValidator) ValidateUpdate(ctx context.Context, old, kafkaClusterNew *banzaicloudv1beta1.KafkaCluster) (warnings admission.Warnings, err error) {
 	var allErrs field.ErrorList
 	log := s.Log.WithValues("name", kafkaClusterNew.GetName(), "namespace", kafkaClusterNew.GetNamespace())
+
+	if old.Status.DiskReplacement.Active() && !reflect.DeepEqual(old.Spec, kafkaClusterNew.Spec) {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec"), "disk maintenance is in progress"))
+	}
 
 	listenerErrs := checkInternalAndExternalListeners(&kafkaClusterNew.Spec)
 	if listenerErrs != nil {
@@ -74,7 +79,11 @@ func (s KafkaClusterValidator) ValidateCreate(ctx context.Context, kafkaCluster 
 		kafkaCluster.Name, allErrs)
 }
 
-func (s KafkaClusterValidator) ValidateDelete(_ context.Context, _ *banzaicloudv1beta1.KafkaCluster) (warnings admission.Warnings, err error) {
+func (s KafkaClusterValidator) ValidateDelete(_ context.Context, cluster *banzaicloudv1beta1.KafkaCluster) (warnings admission.Warnings, err error) {
+	if cluster.Status.DiskReplacement.Active() {
+		return nil, apierrors.NewForbidden(banzaicloudv1beta1.GroupVersion.WithResource("kafkaclusters").GroupResource(),
+			cluster.Name, fmt.Errorf("disk maintenance must finish or be safely cancelled before deleting the cluster"))
+	}
 	return nil, nil
 }
 

@@ -56,6 +56,9 @@ var zookeeperScenarios = []e2eScenario{
 		name:     "disk-removal",
 		manifest: "../../config/samples/simplekafkacluster_4disk.yaml",
 		register: func() {
+			if os.Getenv("E2E_DISK_REPLACEMENT_CSI") == "true" {
+				testDiskReplacement()
+			}
 			testMultiDiskRemoval()
 			testConfigChangeWithDiskRemoval()
 		},

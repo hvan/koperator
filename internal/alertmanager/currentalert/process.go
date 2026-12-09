@@ -104,6 +104,10 @@ func (e *examiner) examineAlert(ctx context.Context, rollingUpgradeAlertCount in
 		return false, errors.New("kafkaCR is nil")
 	}
 
+	if cr.Status.DiskReplacement.Active() {
+		return false, nil
+	}
+
 	if err := k8sutil.UpdateCrWithRollingUpgrade(rollingUpgradeAlertCount, cr, e.Client, e.Log); err != nil {
 		return false, err
 	}
