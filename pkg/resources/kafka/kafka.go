@@ -232,6 +232,10 @@ func getLoadBalancerIP(foundLBService *corev1.Service) (string, error) {
 //gocyclo:ignore
 //nolint:funlen
 func (r *Reconciler) Reconcile(log logr.Logger) error {
+	maintenance := r.KafkaCluster.Status.DiskReplacement
+	if maintenance.Active() && maintenance.Phase != banzaiv1beta1.DiskRecovering && maintenance.Phase != banzaiv1beta1.DiskCancelling {
+		return errorfactory.New(errorfactory.ResourceNotReady{}, nil, "disk maintenance owns broker reconciliation")
+	}
 	log = log.WithValues("component", componentName, "clusterName", r.KafkaCluster.Name, "clusterNamespace", r.KafkaCluster.Namespace)
 
 	log.V(1).Info("Reconciling")
@@ -292,9 +296,10 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 	}
 
 	// Handle Pod delete
-	err := r.reconcileKafkaPodDelete(ctx, log)
-	if err != nil {
-		return errors.WrapIf(err, "failed to reconcile resource")
+	if !maintenance.Active() {
+		if err := r.reconcileKafkaPodDelete(ctx, log); err != nil {
+			return errors.WrapIf(err, "failed to reconcile resource")
+		}
 	}
 
 	extListenerStatuses, err := r.createExternalListenerStatuses(log)
@@ -327,6 +332,9 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 
 	brokersVolumes := make(map[string][]*corev1.PersistentVolumeClaim, len(r.KafkaCluster.Spec.Brokers))
 	for _, broker := range r.KafkaCluster.Spec.Brokers {
+		if maintenance.Active() && broker.Id != maintenance.BrokerID {
+			continue
+		}
 		brokerConfig, err := broker.GetBrokerConfig(r.KafkaCluster.Spec)
 		if err != nil {
 			return errors.WrapIf(err, "failed to reconcile resource")
@@ -365,7 +373,8 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 		runningBrokers[brokerID] = struct{}{}
 	}
 
-	if len(brokersVolumes) > 0 {
+	// Maintenance owns the exact claim set; normal storage reconciliation could recreate the old PVC.
+	if len(brokersVolumes) > 0 && !maintenance.Active() {
 		err := r.reconcileKafkaPvc(ctx, log, brokersVolumes, runningBrokers)
 		if err != nil {
 			return errors.WrapIfWithDetails(err, "failed to reconcile resource", "resources", "PersistentVolumeClaim")
@@ -465,6 +474,9 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 	var brokerConfigErr error
 	brokerStatus := make(map[int32]*banzaiv1beta1.BrokerConfig)
 	for _, broker := range reorderedBrokers {
+		if maintenance.Active() && broker.Id != maintenance.BrokerID {
+			continue
+		}
 		brokerConfig, err := broker.GetBrokerConfig(r.KafkaCluster.Spec)
 		if err != nil {
 			return errors.WrapIf(err, "failed to reconcile resource")
@@ -515,6 +527,9 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 		// If dynamic configs can not be set then let the loop continue to the next broker,
 		// after the loop we return error. This solves that case when other brokers could get healthy,
 		// but the loop exits too soon because dynamic configs can not be set.
+		if maintenance.Active() {
+			continue
+		}
 		err = r.reconcilePerBrokerDynamicConfig(broker.Id, brokerConfig, configMap, log)
 		if err != nil {
 			log.Error(err, "setting dynamic configs has failed", banzaiv1beta1.BrokerIdLabelKey, broker.Id)
@@ -528,6 +543,9 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 			"component", componentName,
 			"clusterName", r.KafkaCluster.Name,
 			"clusterNamespace", r.KafkaCluster.Namespace)
+	}
+	if maintenance.Active() {
+		return nil
 	}
 
 	// Once the dynamic KRaft quorum has formed (any controller pod reports Ready, i.e. a leader/follower
@@ -1403,7 +1421,7 @@ func (r *Reconciler) reconcileKafkaPvc(ctx context.Context, log logr.Logger, bro
 			if err == nil {
 				// Compute desire state (only patchable fields) before checking if the object needs to be updated.
 				resReq := desiredPvc.Spec.Resources.Requests
-				labels := desiredPvc.Labels
+				labels := preserveMaintenanceLabels(desiredPvc.Labels, currentPvc.Labels)
 				desiredPvc = currentPvc.DeepCopy()
 				desiredPvc.Spec.Resources.Requests = resReq
 				desiredPvc.Labels = labels
@@ -1560,6 +1578,16 @@ func GetBrokersWithPendingOrRunningCCTask(kafkaCluster *banzaiv1beta1.KafkaClust
 
 func isDesiredStorageValueInvalid(desired, current *corev1.PersistentVolumeClaim) bool {
 	return desired.Spec.Resources.Requests.Storage().Value() < current.Spec.Resources.Requests.Storage().Value()
+}
+
+// Preserve queued requests and operation identity during ordinary PVC updates.
+func preserveMaintenanceLabels(desired, current map[string]string) map[string]string {
+	for _, key := range []string{banzaiv1beta1.ReplaceDiskLabel, banzaiv1beta1.CancelDiskLabel, banzaiv1beta1.DiskReplacementOwner} {
+		if value, exists := current[key]; exists {
+			desired[key] = value
+		}
+	}
+	return desired
 }
 
 func (r *Reconciler) getBrokerHost(log logr.Logger, defaultHost string, broker banzaiv1beta1.Broker, eListener banzaiv1beta1.ExternalListenerConfig, iConfig banzaiv1beta1.IngressConfig) (string, error) {

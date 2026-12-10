@@ -37,8 +37,11 @@ import (
 
 	"github.com/banzaicloud/k8s-objectmatcher/patch"
 
+	"k8s.io/client-go/tools/events"
+
 	"github.com/banzaicloud/koperator/api/v1alpha1"
 	"github.com/banzaicloud/koperator/api/v1beta1"
+	"github.com/banzaicloud/koperator/pkg/diskreplacement"
 	"github.com/banzaicloud/koperator/pkg/errorfactory"
 	"github.com/banzaicloud/koperator/pkg/k8sutil"
 	"github.com/banzaicloud/koperator/pkg/kafkaclient"
@@ -63,9 +66,11 @@ var clusterUsersFinalizer = "users.kafkaclusters.kafka.banzaicloud.io"
 // KafkaClusterReconciler reconciles a KafkaCluster object
 type KafkaClusterReconciler struct {
 	client.Client
-	DirectClient        client.Reader
-	Namespaces          []string
-	KafkaClientProvider kafkaclient.Provider
+	DirectClient           client.Reader
+	Namespaces             []string
+	KafkaClientProvider    kafkaclient.Provider
+	DiskReplacementEnabled bool
+	Recorder               events.EventRecorder
 }
 
 // Reconcile reads that state of the cluster for a KafkaCluster object and makes changes based on the state read
@@ -74,6 +79,9 @@ type KafkaClusterReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=volumeattachments;csidrivers,verbs=get;list;watch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;delete;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
@@ -90,13 +98,19 @@ type KafkaClusterReconciler struct {
 // +kubebuilder:rbac:groups=projectcontour.io,resources=httpproxies,verbs=get;list;watch;create;update;patch;delete
 
 func (r *KafkaClusterReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	unlock := k8sutil.LockCluster(request.Namespace, request.Name)
+	defer unlock()
 	log := logr.FromContextOrDiscard(ctx)
 
 	log.Info("Reconciling KafkaCluster")
 
 	// Fetch the KafkaCluster instance
 	instance := &v1beta1.KafkaCluster{}
-	err := r.Get(ctx, request.NamespacedName, instance)
+	reader := r.DirectClient
+	if reader == nil {
+		reader = r.Client
+	}
+	err := reader.Get(ctx, request.NamespacedName, instance)
 	if err != nil {
 		if apiErrors.IsNotFound(err) {
 			// Object not found, return.  Created objects are automatically garbage collected.
@@ -107,13 +121,33 @@ func (r *KafkaClusterReconciler) Reconcile(ctx context.Context, request ctrl.Req
 		return requeueWithError(log, err.Error(), err)
 	}
 
+	instance.SetGroupVersionKind(v1beta1.GroupVersion.WithKind("KafkaCluster"))
+
 	// Check if marked for deletion and run finalizers
 	if k8sutil.IsMarkedForDeletion(instance.ObjectMeta) {
+		if instance.Status.DiskReplacement.Active() {
+			return requeueWithError(log, "cluster deletion is fenced by disk maintenance",
+				fmt.Errorf("cannot finalize a cluster with active disk maintenance"))
+		}
 		return r.checkFinalizers(ctx, instance)
 	}
 
 	if instance, err = r.ensureFinalizers(ctx, instance); err != nil {
 		return requeueWithError(log, "failed to ensure finalizers on kafkacluster instance", err)
+	}
+
+	// Maintenance runs first so ordinary reconciliation cannot recreate the
+	// broker or old PVC while they are deliberately absent.
+	maintenance := &diskreplacement.Reconciler{
+		Client: r.Client, Reader: r.DirectClient, Enabled: r.DiskReplacementEnabled,
+		Recorder: r.Recorder, KafkaProvider: r.KafkaClientProvider,
+		ReconcileBroker: func(ctx context.Context, cluster *v1beta1.KafkaCluster) error {
+			return kafka.New(r.Client, r.DirectClient, cluster, r.KafkaClientProvider).Reconcile(log)
+		},
+	}
+	handled, maintenanceResult, err := maintenance.Reconcile(ctx, instance)
+	if handled || err != nil {
+		return maintenanceResult, err
 	}
 
 	if instance.Status.State != v1beta1.KafkaClusterRollingUpgrading {
@@ -193,6 +227,9 @@ func (r *KafkaClusterReconciler) Reconcile(ctx context.Context, request ctrl.Req
 		return requeueWithError(log, err.Error(), err)
 	}
 
+	if maintenanceResult.RequeueAfter > 0 {
+		return maintenanceResult, nil
+	}
 	return reconciled()
 }
 
@@ -397,6 +434,9 @@ func SetupKafkaClusterWithManager(mgr ctrl.Manager, contourEnabled bool) *ctrl.B
 	builder.WithEventFilter(
 		predicate.Funcs{
 			CreateFunc: func(e event.CreateEvent) bool {
+				if pvc, ok := e.Object.(*corev1.PersistentVolumeClaim); ok {
+					return pvc.Labels[v1beta1.ReplaceDiskLabel] == "true"
+				}
 				if _, ok := e.Object.(*v1beta1.KafkaCluster); ok {
 					return true
 				}
@@ -416,7 +456,8 @@ func SetupKafkaClusterWithManager(mgr ctrl.Manager, contourEnabled bool) *ctrl.B
 					if !reflect.DeepEqual(oldObj.Spec, newObj.Spec) ||
 						oldObj.GetDeletionTimestamp() != newObj.GetDeletionTimestamp() ||
 						oldObj.GetGeneration() != newObj.GetGeneration() ||
-						!reflect.DeepEqual(oldObj.Status.BrokersState, newObj.Status.BrokersState) {
+						!reflect.DeepEqual(oldObj.Status.BrokersState, newObj.Status.BrokersState) ||
+						!reflect.DeepEqual(oldObj.Status.DiskReplacement, newObj.Status.DiskReplacement) {
 						return true
 					}
 					return false

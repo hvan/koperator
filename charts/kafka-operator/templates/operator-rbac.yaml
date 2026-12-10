@@ -54,6 +54,7 @@ rules:
   resources:
   - namespaces
   - nodes
+  - persistentvolumes
   verbs:
   - get
   - list
@@ -140,6 +141,14 @@ rules:
   - update
   - watch
 - apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+  - update
+- apiGroups:
   - kafka.banzaicloud.io
   resources:
   - cruisecontroloperations
@@ -212,6 +221,15 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - csidrivers
+  - volumeattachments
+  verbs:
+  - get
+  - list
   - watch
 # RBAC_RULES_END
 ---

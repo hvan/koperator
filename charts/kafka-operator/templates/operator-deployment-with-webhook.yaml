@@ -70,6 +70,7 @@ webhooks:
     operations:
     - CREATE
     - UPDATE
+    - DELETE
     resources:
     - kafkaclusters
   sideEffects: None

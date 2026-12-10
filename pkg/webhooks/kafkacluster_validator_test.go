@@ -16,9 +16,11 @@
 package webhooks
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -27,6 +29,30 @@ import (
 
 	"github.com/banzaicloud/koperator/api/v1beta1"
 )
+
+func TestDiskMaintenanceAdmission(t *testing.T) {
+	validator := KafkaClusterValidator{Log: logr.Discard()}
+	for _, phase := range []string{v1beta1.DiskPreflight, v1beta1.DiskRecovering, v1beta1.DiskCompleted, v1beta1.DiskCancelled} {
+		t.Run(phase, func(t *testing.T) {
+			old := &v1beta1.KafkaCluster{Status: v1beta1.KafkaClusterStatus{DiskReplacement: &v1beta1.DiskReplacementStatus{Phase: phase}}}
+			updated := old.DeepCopy()
+			updated.Labels = map[string]string{"note": "allowed"}
+			updated.Status.DiskReplacement.RetryCount++
+			_, err := validator.ValidateUpdate(context.Background(), old, updated)
+			require.NoError(t, err, "metadata and status updates must remain possible")
+			updated.Spec.Brokers = []v1beta1.Broker{{Id: 7}}
+			_, err = validator.ValidateUpdate(context.Background(), old, updated)
+			_, deleteErr := validator.ValidateDelete(context.Background(), old)
+			if old.Status.DiskReplacement.Active() {
+				require.ErrorContains(t, err, "maintenance")
+				require.ErrorContains(t, deleteErr, "maintenance")
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, deleteErr)
+			}
+		})
+	}
+}
 
 func TestCheckUniqueListenerContainerPort(t *testing.T) {
 	testCases := []struct {

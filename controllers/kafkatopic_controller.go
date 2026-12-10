@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -68,8 +69,9 @@ var _ reconcile.Reconciler = &KafkaTopicReconciler{}
 type KafkaTopicReconciler struct {
 	// This client, initialized using mgr.Client() above, is a split client
 	// that reads objects from the cache and writes to the apiserver
-	Client client.Client
-	Scheme *runtime.Scheme
+	Client       client.Client
+	DirectClient client.Reader
+	Scheme       *runtime.Scheme
 }
 
 // +kubebuilder:rbac:groups=kafka.banzaicloud.io,resources=kafkatopics,verbs=get;list;watch;create;update;patch;delete;deletecollection
@@ -95,6 +97,8 @@ func (r *KafkaTopicReconciler) Reconcile(ctx context.Context, request reconcile.
 
 	// Get the referenced kafkacluster
 	clusterNamespace := getClusterRefNamespace(instance.Namespace, instance.Spec.ClusterRef)
+	unlock := k8sutil.LockCluster(clusterNamespace, instance.Spec.ClusterRef.Name)
+	defer unlock()
 	var cluster *v1beta1.KafkaCluster
 	if cluster, err = k8sutil.LookupKafkaCluster(ctx, r.Client, instance.Spec.ClusterRef.Name, clusterNamespace); err != nil {
 		// This shouldn't trigger anymore, but leaving it here as a safetybelt
@@ -108,6 +112,16 @@ func (r *KafkaTopicReconciler) Reconcile(ctx context.Context, request reconcile.
 
 		// the cluster does not exist - should have been caught pre-flight
 		return requeueWithError(reqLogger, "failed to lookup referenced cluster", err)
+	}
+	reader := r.DirectClient
+	if reader == nil {
+		reader = r.Client
+	}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+		return requeueWithError(reqLogger, "failed to read maintenance state", err)
+	}
+	if cluster.Status.DiskReplacement.Active() {
+		return reconcile.Result{RequeueAfter: 20 * time.Second}, nil
 	}
 
 	// Set managed status based on KafkaTopic managedBy annotation
