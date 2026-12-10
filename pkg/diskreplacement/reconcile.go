@@ -35,6 +35,8 @@ import (
 	"github.com/banzaicloud/koperator/pkg/scale"
 )
 
+// Reconciler owns one PVC replacement at a time. Once accepted, the status journal,
+// not the continued presence of the request label, controls the operation.
 type Reconciler struct {
 	client.Client
 	Reader          client.Reader
@@ -62,6 +64,7 @@ func manual(reason, detail string) error {
 }
 
 // Reconcile handles maintenance before normal cluster reconciliation can recreate resources.
+// A true handled result tells the caller to skip normal reconciliation.
 func (r *Reconciler) Reconcile(ctx context.Context, cluster *v1beta1.KafkaCluster) (bool, ctrl.Result, error) {
 	if r.Reader == nil {
 		r.Reader = r.Client
@@ -72,6 +75,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cluster *v1beta1.KafkaCluste
 	cluster.SetGroupVersionKind(v1beta1.GroupVersion.WithKind("KafkaCluster"))
 	s := cluster.Status.DiskReplacement
 	if !s.Active() {
+		// Let normal reconciliation finish startup; accepting early would block it.
 		if cluster.Status.State != v1beta1.KafkaClusterRunning {
 			return false, ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
@@ -84,6 +88,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, cluster *v1beta1.KafkaCluste
 	if !r.Enabled {
 		return r.report(ctx, cluster, blocked("WebhooksDisabled", "disk replacement requires enabled KafkaCluster admission validation"))
 	}
+	// Observe cancellation before backoff so a new cancellation can start promptly.
 	if err := r.observeCancellation(ctx, cluster); err != nil {
 		return r.report(ctx, cluster, err)
 	}
@@ -131,6 +136,7 @@ func (r *Reconciler) step(ctx context.Context, cluster *v1beta1.KafkaCluster, cc
 		if err != nil {
 			return err
 		}
+		// Save before disabling: retries must not overwrite the original settings.
 		if !s.SelfHealingSaved {
 			s.SelfHealing = maps.Clone(state.SelfHealing)
 			s.SelfHealingSaved = true
@@ -155,6 +161,7 @@ func (r *Reconciler) step(ctx context.Context, cluster *v1beta1.KafkaCluster, cc
 	case v1beta1.DiskReplacing:
 		return r.replace(ctx, cluster, cc)
 	case v1beta1.DiskRecovering:
+		// Once recovery is verified, retry restoration without disabling self-healing again.
 		if !s.RecoveryVerified {
 			if err := r.paused(ctx, cc, s); err != nil {
 				return err
@@ -224,6 +231,8 @@ func (r *Reconciler) demote(ctx context.Context, cluster *v1beta1.KafkaCluster, 
 		if _, err := r.safety(ctx, cluster, true); err != nil {
 			return err
 		}
+		// Persist intent before the HTTP request. A lost response or restart must
+		// not cause a second demotion submission with an unknown first outcome.
 		s.DemotionRequested = true
 		if err := r.save(ctx, cluster); err != nil {
 			return err
@@ -232,6 +241,7 @@ func (r *Reconciler) demote(ctx context.Context, cluster *v1beta1.KafkaCluster, 
 		if err != nil {
 			return manual("DemotionOutcomeUnknown", "demotion submission could not be verified: "+err.Error())
 		}
+		// Status updates can replace nested objects; use the current journal pointer.
 		cluster.Status.DiskReplacement.CruiseControlTaskID = id
 		r.event(cluster, corev1.EventTypeNormal, "DemotionStarted", "Cruise Control demotion submitted")
 		return r.save(ctx, cluster)
@@ -252,6 +262,7 @@ func (r *Reconciler) demote(ctx context.Context, cluster *v1beta1.KafkaCluster, 
 	if err := r.paused(ctx, cc, s); err != nil {
 		return err
 	}
+	// CC task completion alone does not prove that Kafka has moved every leader.
 	health, err := r.safety(ctx, cluster, true)
 	if err != nil {
 		return err
@@ -297,6 +308,7 @@ func (r *Reconciler) safety(ctx context.Context, cluster *v1beta1.KafkaCluster, 
 }
 
 func (r *Reconciler) save(ctx context.Context, cluster *v1beta1.KafkaCluster) error {
+	// Status updates can clear TypeMeta, which resource owner references still need.
 	typeMeta := cluster.TypeMeta
 	err := r.Status().Update(ctx, cluster)
 	cluster.TypeMeta = typeMeta
@@ -316,6 +328,7 @@ func (r *Reconciler) advance(ctx context.Context, cluster *v1beta1.KafkaCluster,
 }
 
 func (r *Reconciler) report(ctx context.Context, cluster *v1beta1.KafkaCluster, err error) (bool, ctrl.Result, error) {
+	// A competing writer won; do not overwrite its journal with stale retry state.
 	if apierrors.IsConflict(err) {
 		return true, ctrl.Result{}, err
 	}
@@ -326,6 +339,7 @@ func (r *Reconciler) report(ctx context.Context, cluster *v1beta1.KafkaCluster, 
 	s := cluster.Status.DiskReplacement
 	previous := meta.FindStatusCondition(s.Conditions, "Blocked")
 	changed := previous == nil || previous.Reason != b.reason || previous.Message != b.detail
+	// Keep the phase while blocked so retries resume the same safety checkpoint.
 	meta.SetStatusCondition(&s.Conditions, metav1.Condition{
 		Type: "Blocked", Status: metav1.ConditionTrue, Reason: b.reason, Message: b.detail, ObservedGeneration: cluster.Generation,
 	})

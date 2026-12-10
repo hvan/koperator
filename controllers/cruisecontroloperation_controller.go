@@ -185,6 +185,7 @@ func (r *CruiseControlOperationReconciler) Reconcile(ctx context.Context, reques
 		return requeueAfter(defaultRequeueIntervalInSeconds)
 	}
 
+	// Observe existing tasks above, but do not select or submit new work during maintenance.
 	if kafkaCluster.Status.DiskReplacement.Active() {
 		return requeueAfter(defaultRequeueIntervalInSeconds)
 	}

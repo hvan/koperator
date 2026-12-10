@@ -79,6 +79,7 @@ func (r *Reconciler) accept(ctx context.Context, cluster *v1beta1.KafkaCluster) 
 			return false, err
 		}
 		cluster.Status.DiskReplacement = state
+		// This optimistic status write claims maintenance ownership before any external action.
 		if err := r.save(ctx, cluster); err != nil {
 			return true, err
 		}
@@ -138,12 +139,14 @@ func (r *Reconciler) newOperation(ctx context.Context, cluster *v1beta1.KafkaClu
 		return nil, fmt.Errorf("PVC %s is not mounted at its configured path by the broker", pvc.Name)
 	}
 	spec := pvc.Spec.DeepCopy()
+	// Remove the old binding so provisioning cannot simply reuse the original PV.
 	spec.VolumeName = ""
 	now := metav1.Now()
 	specDigest, err := digest(cluster.Spec)
 	if err != nil {
 		return nil, err
 	}
+	// A UID-derived name makes retries converge on the same replacement claim.
 	suffix := fmt.Sprintf("%x", sha256.Sum256([]byte(pvc.UID)))[:12]
 	s := &v1beta1.DiskReplacementStatus{
 		Phase: v1beta1.DiskAccepted, BrokerID: int32(brokerID), OriginalPodName: pod.Name, OriginalPodUID: pod.UID,
@@ -154,6 +157,7 @@ func (r *Reconciler) newOperation(ctx context.Context, cluster *v1beta1.KafkaClu
 			ClaimSpec: *spec, ReplacementPVCName: strings.TrimRight(pvc.Name[:min(len(pvc.Name), 200)], ".-") + "-replace-" + suffix,
 		},
 	}
+	// Snapshot sibling claims so recovery cannot silently replace another JBOD disk.
 	for _, volume := range pod.Spec.Volumes {
 		if volume.PersistentVolumeClaim == nil || volume.PersistentVolumeClaim.ClaimName == pvc.Name {
 			continue
@@ -208,6 +212,8 @@ func (r *Reconciler) sourcePV(ctx context.Context, pvc *corev1.PersistentVolumeC
 	if pv.Annotations["pv.kubernetes.io/provisioned-by"] == "" {
 		return nil, fmt.Errorf("only dynamically provisioned CSI volumes are supported")
 	}
+	// For Delete, PV disappearance is evidence of backend deletion only when
+	// the CSI provisioner's deletion finalizer protected that lifecycle.
 	if pv.Spec.PersistentVolumeReclaimPolicy == corev1.PersistentVolumeReclaimDelete &&
 		!slices.Contains(pv.Finalizers, provisionerFinalizer) {
 		return nil, fmt.Errorf("delete-policy CSI volumes require the external-provisioner deletion finalizer")

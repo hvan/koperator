@@ -20,6 +20,7 @@ var clusterReconcileLocks sync.Map
 
 // LockCluster serializes first-party topology writers with maintenance acceptance.
 // Kubernetes optimistic concurrency provides durable ownership across restarts.
+// This lock is process-local; multiple operator replicas still need shared leader election.
 func LockCluster(namespace, name string) func() {
 	value, _ := clusterReconcileLocks.LoadOrStore(namespace+"/"+name, &sync.Mutex{})
 	lock := value.(*sync.Mutex)

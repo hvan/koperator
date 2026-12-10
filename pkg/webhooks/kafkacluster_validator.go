@@ -41,6 +41,7 @@ func (s KafkaClusterValidator) ValidateUpdate(ctx context.Context, old, kafkaClu
 	var allErrs field.ErrorList
 	log := s.Log.WithValues("name", kafkaClusterNew.GetName(), "namespace", kafkaClusterNew.GetNamespace())
 
+	// Trust the persisted journal, not proposed status, and leave recovery status writes allowed.
 	if old.Status.DiskReplacement.Active() && !reflect.DeepEqual(old.Spec, kafkaClusterNew.Spec) {
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec"), "disk maintenance is in progress"))
 	}
@@ -80,6 +81,7 @@ func (s KafkaClusterValidator) ValidateCreate(ctx context.Context, kafkaCluster 
 }
 
 func (s KafkaClusterValidator) ValidateDelete(_ context.Context, cluster *banzaicloudv1beta1.KafkaCluster) (warnings admission.Warnings, err error) {
+	// Reject before deletionTimestamp and garbage collection can disrupt recovery.
 	if cluster.Status.DiskReplacement.Active() {
 		return nil, apierrors.NewForbidden(banzaicloudv1beta1.GroupVersion.WithResource("kafkaclusters").GroupResource(),
 			cluster.Name, fmt.Errorf("disk maintenance must finish or be safely cancelled before deleting the cluster"))

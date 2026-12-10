@@ -136,6 +136,8 @@ func (r *KafkaClusterReconciler) Reconcile(ctx context.Context, request ctrl.Req
 		return requeueWithError(log, "failed to ensure finalizers on kafkacluster instance", err)
 	}
 
+	// Maintenance runs first so ordinary reconciliation cannot recreate the
+	// broker or old PVC while they are deliberately absent.
 	maintenance := &diskreplacement.Reconciler{
 		Client: r.Client, Reader: r.DirectClient, Enabled: r.DiskReplacementEnabled,
 		Recorder: r.Recorder, KafkaProvider: r.KafkaClientProvider,

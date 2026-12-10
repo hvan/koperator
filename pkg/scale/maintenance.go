@@ -30,7 +30,8 @@ import (
 type MaintenanceState struct {
 	SelfHealing map[string]bool
 	Idle        bool
-	Ready       bool
+	// Model readiness gates demotion, not recovery while the broker is offline.
+	Ready bool
 }
 
 type MaintenanceScaler interface {
@@ -91,6 +92,7 @@ func (cc *cruiseControlScaler) MaintenanceState(ctx context.Context) (Maintenanc
 }
 
 func (cc *cruiseControlScaler) SetSelfHealing(ctx context.Context, settings map[string]bool) error {
+	// Defaults also set concurrency; an empty request changes only self-healing.
 	req := &api.AdminRequest{}
 	for name, enabled := range settings {
 		var anomaly types.AnomalyType

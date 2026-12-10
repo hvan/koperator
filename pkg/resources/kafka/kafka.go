@@ -373,6 +373,7 @@ func (r *Reconciler) Reconcile(log logr.Logger) error {
 		runningBrokers[brokerID] = struct{}{}
 	}
 
+	// Maintenance owns the exact claim set; normal storage reconciliation could recreate the old PVC.
 	if len(brokersVolumes) > 0 && !maintenance.Active() {
 		err := r.reconcileKafkaPvc(ctx, log, brokersVolumes, runningBrokers)
 		if err != nil {
@@ -1579,6 +1580,7 @@ func isDesiredStorageValueInvalid(desired, current *corev1.PersistentVolumeClaim
 	return desired.Spec.Resources.Requests.Storage().Value() < current.Spec.Resources.Requests.Storage().Value()
 }
 
+// Preserve queued requests and operation identity during ordinary PVC updates.
 func preserveMaintenanceLabels(desired, current map[string]string) map[string]string {
 	for _, key := range []string{banzaiv1beta1.ReplaceDiskLabel, banzaiv1beta1.CancelDiskLabel, banzaiv1beta1.DiskReplacementOwner} {
 		if value, exists := current[key]; exists {

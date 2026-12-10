@@ -76,6 +76,7 @@ func (r *Reconciler) stop(ctx context.Context, cluster *v1beta1.KafkaCluster, cc
 			return err
 		}
 	}
+	// A retry must not delete a same-named replacement or a pod changed since inspection.
 	uid, version := pod.UID, pod.ResourceVersion
 	return r.Delete(ctx, pod, client.Preconditions{UID: &uid, ResourceVersion: &version})
 }
@@ -115,6 +116,8 @@ func (r *Reconciler) replace(ctx context.Context, cluster *v1beta1.KafkaCluster,
 		if err := r.volumeDetached(ctx, s.Target.PVName); err != nil {
 			return err
 		}
+		// This persisted intent is the cancellation cutoff: deletion may succeed
+		// even if the API response is lost, so restoring the old disk is no longer safe.
 		if !s.PVCDeletionRequested {
 			s.PVCDeletionRequested = true
 			if err := r.save(ctx, cluster); err != nil {
@@ -143,6 +146,7 @@ func (r *Reconciler) replace(ctx context.Context, cluster *v1beta1.KafkaCluster,
 		if s.Target.ReplacementPVCUID != "" {
 			return manual("IdentityMismatch", "recorded replacement PVC disappeared; refusing another provisioning attempt")
 		}
+		// Fresh metadata deliberately excludes request labels and old binding/provisioning annotations.
 		claim = &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: key.Name, Namespace: key.Namespace,
@@ -170,6 +174,7 @@ func (r *Reconciler) replace(ctx context.Context, cluster *v1beta1.KafkaCluster,
 	}
 	s.Target.ReplacementPVCUID = claim.UID
 	r.event(cluster, corev1.EventTypeNormal, "ReplacementPVCProvisioning", "Replacement claim created; provisioning may wait for the broker pod")
+	// WaitForFirstConsumer needs a scheduled recovery pod before the claim can bind.
 	return r.advance(ctx, cluster, v1beta1.DiskRecovering)
 }
 
@@ -269,6 +274,7 @@ func (r *Reconciler) oldVolumeReleased(ctx context.Context, s *v1beta1.DiskRepla
 	}
 	if s.Target.ReclaimPolicy == corev1.PersistentVolumeReclaimRetain && pv.Status.Phase == corev1.VolumeReleased &&
 		pv.DeletionTimestamp == nil {
+		// Leave claimRef intact: the retained disk must never become a replacement candidate.
 		return nil
 	}
 	return blocked("OldVolumeReclaimPending", "waiting for old PV deletion or Retain/Released state")
@@ -287,6 +293,8 @@ func (r *Reconciler) recoverBroker(ctx context.Context, cluster *v1beta1.KafkaCl
 	}
 	reconcileErr := r.ReconcileBroker(ctx, cluster.DeepCopy())
 	originalUID, phase := s.Target.OriginalPVCUID, s.Phase
+	// Broker reconciliation also writes status. Refresh even on error before
+	// saving the journal again, and verify that this is still the same operation.
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
 		return err
 	}
@@ -371,6 +379,7 @@ func (r *Reconciler) recoveryHealth(ctx context.Context, cluster *v1beta1.KafkaC
 		if err := r.Reader.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, pv); err != nil {
 			return err
 		}
+		// A new PVC name is insufficient; both the PV and backend volume must be distinct.
 		if pv.Spec.CSI == nil || pv.Spec.CSI.Driver != s.Target.CSIDriver || pv.Spec.CSI.VolumeHandle == s.Target.VolumeHandle ||
 			pv.UID == s.Target.PVUID || pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.UID != claim.UID ||
 			(s.Target.ReplacementPVUID != "" && s.Target.ReplacementPVUID != pv.UID) {
@@ -420,6 +429,7 @@ func (r *Reconciler) observeCancellation(ctx context.Context, cluster *v1beta1.K
 	return r.advance(ctx, cluster, v1beta1.DiskCancelling)
 }
 
+// Cancellation recovers the original storage; it does not undo an in-flight demotion.
 func (r *Reconciler) cancel(ctx context.Context, cluster *v1beta1.KafkaCluster, cc scale.MaintenanceScaler) error {
 	s := cluster.Status.DiskReplacement
 	if err := r.verifyOriginalVolumes(ctx, cluster); err != nil {
@@ -475,6 +485,7 @@ func (r *Reconciler) finish(ctx context.Context, cluster *v1beta1.KafkaCluster, 
 				return manual("SelfHealingSettingsChanged", "Cruise Control returned an unknown self-healing type")
 			}
 		}
+		// Keep maintenance active until saved settings are observed, not just acknowledged.
 		if !maps.Equal(state.SelfHealing, s.SelfHealing) {
 			if err := cc.SetSelfHealing(ctx, s.SelfHealing); err != nil {
 				return blocked("SelfHealingRestoreFailed", err.Error())

@@ -87,6 +87,8 @@ func (k *kafkaClient) DiskReplacementSafety(ctx context.Context, brokerID int32,
 	return health, nil
 }
 
+// Cross-check disk contents against metadata so a filtered inventory cannot hide
+// replicas that would be destroyed with the disk.
 func verifyLocalPartitions(meta *kmsg.MetadataResponse, brokerID int32, dirs []kmsg.DescribeLogDirsResponseDir) error {
 	expected := map[string]bool{}
 	for _, topic := range meta.Topics {
@@ -198,6 +200,8 @@ func replacementHealth(meta *kmsg.MetadataResponse, brokerID int32, minISR map[s
 			return health, fmt.Errorf("topic metadata is incomplete")
 		}
 		for _, partition := range topic.Partitions {
+			// Include follower partitions on every target disk; unrelated partitions
+			// are not minISR blockers for this operation.
 			if !slices.Contains(partition.Replicas, brokerID) {
 				continue
 			}
@@ -209,6 +213,7 @@ func replacementHealth(meta *kmsg.MetadataResponse, brokerID int32, minISR map[s
 			if !exists || required < 1 {
 				return health, fmt.Errorf("effective minISR is unknown for topic %s", *topic.Topic)
 			}
+			// The target cannot count toward redundancy while stopped or rebuilding.
 			survivors := map[int32]bool{}
 			for _, id := range partition.ISR {
 				if id != brokerID && available[id] && slices.Contains(partition.Replicas, id) && !slices.Contains(partition.OfflineReplicas, id) {
@@ -232,6 +237,8 @@ func replacementHealth(meta *kmsg.MetadataResponse, brokerID int32, minISR map[s
 			if partition.Leader == brokerID {
 				health.LeaderCount++
 			}
+			// Demotion may reorder replicas without moving data. Hash membership,
+			// not preference order, and include topic ID to detect topic recreation.
 			replicas := slices.Clone(partition.Replicas)
 			slices.Sort(replicas)
 			assignments = append(assignments, fmt.Sprintf("%s/%x/%d/%v", *topic.Topic, topic.TopicID, partition.Partition, replicas))
